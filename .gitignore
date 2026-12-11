@@ -9,3 +9,5 @@ data/
 checkpoints/
 __pycache__/
 *.pt
+results/
+data.zip
