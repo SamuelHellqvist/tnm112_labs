@@ -52,10 +52,15 @@ class FlatImageDataset(Dataset):
     no classes, so we list the files ourselves. Names that are not on this
     computer (a few downloads may be missing) are skipped.
 
-    Each item is (L, ab): the grayscale input and the color target.
+    Each item is (L, target). L is the grayscale input (1 channel).
+    color_space="lab": target = ab, the 2 color channels (default)
+    color_space="rgb": target = the RGB picture scaled to [-1, 1], 3 channels
     """
 
-    def __init__(self, filenames, root, transform=None):
+    def __init__(self, filenames, root, transform=None, color_space="lab"):
+        if color_space not in ("lab", "rgb"):
+            raise ValueError("color_space must be 'lab' or 'rgb'")
+        self.color_space = color_space
         root = Path(root)
         if not root.is_dir():
             raise FileNotFoundError(
@@ -77,10 +82,13 @@ class FlatImageDataset(Dataset):
         image = Image.open(self.files[idx]).convert("RGB")  # always 3 channels
         if self.transform is not None:
             image = self.transform(image)
-        return rgb_to_lab(image)                             # (L, ab)
+        L, ab = rgb_to_lab(image)                            # same grayscale input in both modes
+        if self.color_space == "lab":
+            return L, ab                                     # (1, H, W), (2, H, W)
+        return L, image * 2.0 - 1.0                          # (1, H, W), (3, H, W) in [-1, 1]
 
 
-def get_loaders(batch_size=BATCH_SIZE, num_workers=NUM_WORKERS):
+def get_loaders(batch_size=BATCH_SIZE, num_workers=NUM_WORKERS, color_space="lab"):
     """Returns train_loader, val_loader, test_loader built from splits.json."""
     if not SPLITS_FILE.is_file():
         raise FileNotFoundError(f"{SPLITS_FILE.name} not found. Run 'python make_splits.py' first.")
@@ -91,7 +99,8 @@ def get_loaders(batch_size=BATCH_SIZE, num_workers=NUM_WORKERS):
     for name in ("train", "val", "test"):
         is_train = name == "train"
         dataset = FlatImageDataset(
-            splits[name], DATA_DIR, train_transform if is_train else eval_transform
+            splits[name], DATA_DIR, train_transform if is_train else eval_transform,
+            color_space=color_space,
         )
         print(f"{name:5s}: {len(dataset)} images")
         loaders[name] = DataLoader(
