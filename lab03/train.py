@@ -15,6 +15,13 @@ Things to change and compare (use a different --name for each run):
     --schedule cosine              lower the learning rate smoothly over the run
     --epochs 40, --bs 8, --model ae / plain
 
+Extra training pictures from Hugging Face (MS COCO, streamed, black-and-white ones removed):
+
+    --coco 2000                    add 2000 colour COCO pictures to the training set
+    --loc-repeat 3                 show the Library of Congress photos 3x per epoch (bigger share)
+    --coco-cache coco_2000.npy     optional: save the streamed pictures once, re-use in later runs
+    --bw-threshold 6               how strict the black-and-white filter is
+
 Outputs (file names start with the run name):
     checkpoints/<name>_best.pt, <name>_last.pt
     results/<name>/   sample pictures, log.csv, loss.png, summary.json
@@ -184,18 +191,27 @@ def main():
     p.add_argument("--weight-decay", type=float, default=0.0)
     p.add_argument("--schedule", default="none", choices=["none", "cosine"])
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--coco", type=int, default=0, help="number of streamed COCO colour pictures to add to training (0 = none)")
+    p.add_argument("--loc-repeat", type=int, default=1, help="repeat the LoC training photos this many times per epoch")
+    p.add_argument("--coco-cache", default=None, help="optional .npy file to save/load the streamed COCO pictures")
+    p.add_argument("--bw-threshold", type=float, default=6.0, help="colour spread below this counts as black and white")
     p.add_argument("--name", default=None, help="run name (default: model name, plus _rgb for RGB runs)")
     p.add_argument("--sample-every", type=int, default=5, help="save sample pictures every N epochs")
     p.add_argument("--overfit", action="store_true", help="only run the one-batch sanity check")
     args = p.parse_args()
-    name = args.name or (args.model + ("_rgb" if args.color == "rgb" else ""))
+    name = args.name or (args.model + ("_rgb" if args.color == "rgb" else "") + ("_coco" if args.coco else ""))
+    if args.overfit:
+        args.coco = 0                        # the sanity check needs no extra data
 
     torch.manual_seed(args.seed)
     device = get_device()
     print(f"run: {name}   device: {device}   model: {args.model}   color: {args.color}   batch size: {args.bs}")
     print(f"optimizer: {args.optimizer}   lr: {args.lr}   weight decay: {args.weight_decay}   schedule: {args.schedule}")
 
-    train_loader, val_loader, _ = get_loaders(batch_size=args.bs, color_space=args.color)   # test set stays untouched
+    train_loader, val_loader, _ = get_loaders(          # the test set stays untouched
+        batch_size=args.bs, color_space=args.color, coco_n=args.coco, coco_cache=args.coco_cache,
+        bw_threshold=args.bw_threshold, loc_repeat=args.loc_repeat,
+    )
 
     model = get_model(args.model, out_ch=3 if args.color == "rgb" else 2).to(device)
     print(f"parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
@@ -275,6 +291,7 @@ def main():
         "name": name, "model": args.model, "color": args.color, "optimizer": args.optimizer,
         "lr": args.lr, "momentum": args.momentum, "beta1": args.beta1, "weight_decay": args.weight_decay,
         "schedule": args.schedule, "epochs": args.epochs, "batch_size": args.bs, "seed": args.seed,
+        "coco_images": args.coco, "loc_repeat": args.loc_repeat, "train_images_per_epoch": len(train_loader.dataset),
         "best_val_loss": best_val, "baseline_loss": baseline,
         "val_rgb_mae": float(mae), "val_rgb_psnr_db": float(psnr),
         "gray_rgb_mae": float(gray_mae), "gray_rgb_psnr_db": float(gray_psnr),
