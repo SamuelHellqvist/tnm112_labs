@@ -14,6 +14,8 @@ Things to change and compare (use a different --name for each run):
     --beta1 0.8                    Adam's momentum term (default 0.9)
     --schedule cosine              lower the learning rate smoothly over the run
     --epochs 40, --bs 8, --model ae / plain
+    --workers 2                    data loading processes (Colab/Linux; keep 0 on Windows)
+    --filters 64 --depth 3         width and number of poolings of the unet/ae (plain: --filters = width)
 
 Extra training pictures from Hugging Face (MS COCO, streamed, black-and-white ones removed):
 
@@ -153,6 +155,14 @@ def save_samples(model, L, target, device, path, color, n=6):
     plt.close(fig)
 
 
+def build_model(args):
+    """Create the model. --filters is the width (32 = default), --depth the number of poolings (ae/unet)."""
+    out_ch = 3 if args.color == "rgb" else 2
+    if args.model == "plain":
+        return get_model("plain", out_ch=out_ch, width=args.filters)
+    return get_model(args.model, out_ch=out_ch, base=args.filters, depth=args.depth)
+
+
 def overfit_one_batch(model, optimizer, criterion, loader, device, steps=100):
     """Train on a single batch again and again. The loss must fall clearly; if not, something is broken."""
     L, target = next(iter(loader))
@@ -191,6 +201,9 @@ def main():
     p.add_argument("--weight-decay", type=float, default=0.0)
     p.add_argument("--schedule", default="none", choices=["none", "cosine"])
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--filters", type=int, default=32, help="network width (channels in the first block)")
+    p.add_argument("--depth", type=int, default=3, help="number of poolings in ae/unet (input size must be divisible by 2**depth)")
+    p.add_argument("--workers", type=int, default=0, help="data loading processes (0 on Windows; try 2-4 on Colab/Linux)")
     p.add_argument("--coco", type=int, default=0, help="number of streamed COCO colour pictures to add to training (0 = none)")
     p.add_argument("--loc-repeat", type=int, default=1, help="repeat the LoC training photos this many times per epoch")
     p.add_argument("--coco-cache", default=None, help="optional .npy file to save/load the streamed COCO pictures")
@@ -209,11 +222,12 @@ def main():
     print(f"optimizer: {args.optimizer}   lr: {args.lr}   weight decay: {args.weight_decay}   schedule: {args.schedule}")
 
     train_loader, val_loader, _ = get_loaders(          # the test set stays untouched
-        batch_size=args.bs, color_space=args.color, coco_n=args.coco, coco_cache=args.coco_cache,
+        batch_size=args.bs, num_workers=args.workers, color_space=args.color,
+        coco_n=args.coco, coco_cache=args.coco_cache,
         bw_threshold=args.bw_threshold, loc_repeat=args.loc_repeat,
     )
 
-    model = get_model(args.model, out_ch=3 if args.color == "rgb" else 2).to(device)
+    model = build_model(args).to(device)
     print(f"parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
     optimizer = make_optimizer(args, model.parameters())
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs) if args.schedule == "cosine" else None
@@ -291,7 +305,7 @@ def main():
         "name": name, "model": args.model, "color": args.color, "optimizer": args.optimizer,
         "lr": args.lr, "momentum": args.momentum, "beta1": args.beta1, "weight_decay": args.weight_decay,
         "schedule": args.schedule, "epochs": args.epochs, "batch_size": args.bs, "seed": args.seed,
-        "coco_images": args.coco, "loc_repeat": args.loc_repeat, "train_images_per_epoch": len(train_loader.dataset),
+        "filters": args.filters, "depth": args.depth, "coco_images": args.coco, "loc_repeat": args.loc_repeat, "train_images_per_epoch": len(train_loader.dataset),
         "best_val_loss": best_val, "baseline_loss": baseline,
         "val_rgb_mae": float(mae), "val_rgb_psnr_db": float(psnr),
         "gray_rgb_mae": float(gray_mae), "gray_rgb_psnr_db": float(gray_psnr),
