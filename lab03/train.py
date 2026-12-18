@@ -16,6 +16,7 @@ Things to change and compare (use a different --name for each run):
     --epochs 40, --bs 8, --model ae / plain
     --workers 2                    data loading processes (Colab/Linux; keep 0 on Windows)
     --filters 64 --depth 3         width and number of poolings of the unet/ae (plain: --filters = width)
+    --init checkpoints/X_best.pt   start from saved weights (fine-tuning), use a lower --lr such as 1e-4
 
 Extra training pictures from Hugging Face (MS COCO, streamed, black-and-white ones removed):
 
@@ -199,8 +200,11 @@ def main():
     p.add_argument("--momentum", type=float, default=0.9, help="SGD momentum")
     p.add_argument("--beta1", type=float, default=0.9, help="Adam/AdamW momentum term")
     p.add_argument("--weight-decay", type=float, default=0.0)
+    p.add_argument("--loss", default="l1", choices=["l1", "l2", "huber"],
+                   help="training loss: l1 (mean absolute error), l2 (mean squared error), huber (smooth L1, beta 0.1)")
     p.add_argument("--schedule", default="none", choices=["none", "cosine"])
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--init", default=None, help="start from these saved weights (a .pt file) instead of a fresh model")
     p.add_argument("--filters", type=int, default=32, help="network width (channels in the first block)")
     p.add_argument("--depth", type=int, default=3, help="number of poolings in ae/unet (input size must be divisible by 2**depth)")
     p.add_argument("--workers", type=int, default=0, help="data loading processes (0 on Windows; try 2-4 on Colab/Linux)")
@@ -212,7 +216,7 @@ def main():
     p.add_argument("--sample-every", type=int, default=5, help="save sample pictures every N epochs")
     p.add_argument("--overfit", action="store_true", help="only run the one-batch sanity check")
     args = p.parse_args()
-    name = args.name or (args.model + ("_rgb" if args.color == "rgb" else "") + ("_coco" if args.coco else ""))
+    name = args.name or (args.model + ("_rgb" if args.color == "rgb" else "") + ("_coco" if args.coco else "") + ("" if args.loss == "l1" else "_" + args.loss))
     if args.overfit:
         args.coco = 0                        # the sanity check needs no extra data
 
@@ -228,10 +232,15 @@ def main():
     )
 
     model = build_model(args).to(device)
+    if args.init:
+        model.load_state_dict(torch.load(args.init, map_location=device))
+        print(f"started from saved weights: {args.init}")
     print(f"parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
     optimizer = make_optimizer(args, model.parameters())
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs) if args.schedule == "cosine" else None
-    criterion = nn.L1Loss()
+    # Only the TRAINING loss changes. Validation loss (evaluate) and best-checkpoint choice stay L1,
+    # so runs with different losses are compared on the same yardstick.
+    criterion = {"l1": nn.L1Loss(), "l2": nn.MSELoss(), "huber": nn.SmoothL1Loss(beta=0.1)}[args.loss]
 
     if args.overfit:
         print("Overfitting one batch ...")
@@ -304,8 +313,8 @@ def main():
     summary = {
         "name": name, "model": args.model, "color": args.color, "optimizer": args.optimizer,
         "lr": args.lr, "momentum": args.momentum, "beta1": args.beta1, "weight_decay": args.weight_decay,
-        "schedule": args.schedule, "epochs": args.epochs, "batch_size": args.bs, "seed": args.seed,
-        "filters": args.filters, "depth": args.depth, "coco_images": args.coco, "loc_repeat": args.loc_repeat, "train_images_per_epoch": len(train_loader.dataset),
+        "loss": args.loss, "schedule": args.schedule, "epochs": args.epochs, "batch_size": args.bs, "seed": args.seed,
+        "init": args.init, "filters": args.filters, "depth": args.depth, "coco_images": args.coco, "loc_repeat": args.loc_repeat, "train_images_per_epoch": len(train_loader.dataset),
         "best_val_loss": best_val, "baseline_loss": baseline,
         "val_rgb_mae": float(mae), "val_rgb_psnr_db": float(psnr),
         "gray_rgb_mae": float(gray_mae), "gray_rgb_psnr_db": float(gray_psnr),
